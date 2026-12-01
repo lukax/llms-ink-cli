@@ -33,10 +33,10 @@ test.after(async () => { await mock.close(); });
 test.beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), 'llms-ink-')); mock.requests.length = 0; });
 test.afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
 
-async function cli(argv, { env = {}, stdin } = {}) {
+async function cli(argv, { env = {}, stdin, fetch } = {}) {
   const stdout = capture();
   const stderr = capture();
-  const code = await main({ argv, env: { LLMS_INK_API: mock.api, ...env }, cwd: dir, stdout, stderr, stdin: stdin === undefined ? undefined : Readable.from([Buffer.from(stdin)]) });
+  const code = await main({ argv, env: { LLMS_INK_API: mock.api, ...env }, cwd: dir, fetch, stdout, stderr, stdin: stdin === undefined ? undefined : Readable.from([Buffer.from(stdin)]) });
   return { code, stdout: stdout.text, bytes: stdout.bytes, stderr: stderr.text };
 }
 
@@ -65,7 +65,7 @@ test('wrong usage exits 2 with a reason and makes no request', async () => {
     [['a.com', 'b.com'], /One link at a time/],
     [['frame', VIDEO, '--full'], /are for llms\.txt/],
     [['media', VIDEO, '--generated'], /are for llms\.txt/],
-    [['media', VIDEO, '--json'], /--json is for llms\.txt, check, parse, report, generate and listen/],
+    [['media', VIDEO, '--json'], /--json is for llms\.txt, check, parse, report, aeo, generate and listen/],
     [['generate'], /Give a kind and a link: llms-ink generate <agents-md\|jsonld\|alt-text\|answers> <link>/],
     [['generate', 'agents-md'], /Give a kind and a link/],
     [['generate', 'poem', 'llmstxt.org'], /Unknown kind “poem”: use agents-md, jsonld, alt-text, answers/],
@@ -76,6 +76,8 @@ test('wrong usage exits 2 with a reason and makes no request', async () => {
     [['report', 'llmstxt.org', '--base', BASE], /--base is for check and parse/],
     [['report', 'llmstxt.org', '--links'], /--links is for check/],
     [['report', 'llmstxt.org', '--full'], /are for llms\.txt/],
+    [['aeo'], /Give a link: llms-ink aeo <link>/],
+    [['aeo', 'llmstxt.org', '--output', 'out'], /redirect it to save it/],
     [['check'], /Give a site, a file or -: llms-ink check <site\|file\|->/],
     [['parse'], /Give a file, - or a link: llms-ink parse <file\|-\|link>/],
     [['parse', 'llmstxt.org', '-o', 'x.txt'], /parse prints its report/],
@@ -304,13 +306,56 @@ test('parse a link reads its published llms.txt (GET); nothing parseable exits 1
   assert.match(missingCheck.stdout, /^No llms\.txt found for https:\/\/llmstxt\.org\.\n/);
 });
 
+test('aeo requests the score once and preserves the API object in JSON mode', async () => {
+  const url = 'https://example.com/café?q=a+b&v=%26#section';
+  const score = {
+    version: 1, requestedUrl: url, finalUrl: url, checkedAt: '2026-11-28T00:00:00Z',
+    scope: 'Technical readiness for this page, not rankings or citations.',
+    numerator: 0, denominator: 1, excludedCount: 7,
+    checks: [{ id: 'raw-text', label: 'Text without JavaScript', state: 'warn', detail: 'Little text.', evidence: '90 words' }],
+    repairs: [{ id: 'raw-text', label: 'Text without JavaScript', fix: 'Render on the server.' }],
+  };
+  const requests = [];
+  const fetch = async (input, init) => {
+    requests.push([new URL(input), init.method ?? 'GET', init.headers.authorization]);
+    return Response.json(score);
+  };
+  const r = await cli(['aeo', url, '--json', '--quiet', '--fresh'], { fetch, env: { LLMS_INK_KEY: KEY } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stderr, '');
+  assert.deepEqual(JSON.parse(r.stdout), score);
+  assert.deepEqual(requests, [[new URL(`/api/v0/aeo?${new URLSearchParams({ url, fresh: 'true' })}`, mock.api), 'GET', `Bearer ${KEY}`]]);
+  const human = await cli(['aeo', url], { fetch });
+  assert.equal(human.code, 0);
+  assert.equal(requests[1][0].searchParams.has('fresh'), false);
+  assert.match(human.stdout, /0\/1 assessed checks passed; 7 unassessed/);
+  assert.ok(human.stdout.includes(`Share: ${mock.api}/aeo-audit/?url=${encodeURIComponent(url)}`));
+  assert.match(human.stdout, /Top fixes:\n  Text without JavaScript: Render on the server\./);
+  const unknown = await cli(['aeo', url], { fetch: () => Response.json({ ...score, denominator: 0, excludedCount: 8, checks: [], repairs: [] }) });
+  assert.equal(unknown.code, 0);
+  assert.match(unknown.stdout, /No checks could be assessed; 8 unassessed/);
+  assert.doesNotMatch(unknown.stdout, /0\/0|Top fixes/);
+});
+
+test('aeo reports API failures and invalid responses on stderr only', async () => {
+  for (const [response, message] of [
+    [Response.json({ detail: 'Daily limit reached.' }, { status: 429 }), /Daily limit reached/],
+    [Response.json({ summary: {}, sections: [] }), /Unexpected answer from \/api\/v0\/aeo/],
+  ]) {
+    const r = await cli(['aeo', 'example.com', '--json', '--quiet'], { fetch: () => response });
+    assert.equal(r.code, 1);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, message);
+  }
+});
+
 test('report prints the summary, the share link and each section with problems first and their fixes; exits 0 without a fail', async () => {
   const r = await cli(['report', 'llmstxt.org/guide']);
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(mock.requests, [{ path: '/api/v0/report', query: { url: 'llmstxt.org/guide' } }]);
   assert.equal(r.stdout, [
     'https://llmstxt.org/guide: 0 fail, 1 warn, 1 pass, 1 info',
-    `Share: ${mock.api}/report/?url=https%3A%2F%2Fllmstxt.org%2Fguide`,
+    `Share: ${mock.api}/aeo-audit/?url=https%3A%2F%2Fllmstxt.org%2Fguide`,
     '',
     'Access',
     '  · info  Training crawlers: All 6 training crawlers may use this page.',

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.0 — 2026-12-01
+
+- `wake` creates an inbox alert and waits for real matches before starting a local read-only Claude Code task or a configured command. No public receiver needed.
+- `wake --topic <slug> --subscription <id>` and `wake --channel <ch_id>` read a topic subscription or room inbox. A batch is acknowledged only after the local command exits 0.
+- `listen` now reports new transcript lines and sections from the reconnect snapshot instead of missing matches during a disconnect. `--keep` no longer skips early lines of the next session.
+- Add `credits`, `buy` and `top-up`: read an account's credit, buy an account, or add credit, paid with x402 (USDC on Base) from the wallet key in `X402_WALLET_KEY`. `buy` and `top-up` pay only with `--yes`. Also exported as `getCredits`, `buyAccount` and `topUp`. Adds `viem` as a dependency.
+- `--help` gave old limits (“a free API key raises that to 1000 a day”). It now says an account's key raises them to 300 a day and Pro to 1,000, as the README does.
+
 ## 0.12.0 — 2026-11-24
 
 - Add `listen <live link>`: follow a YouTube live, Twitch or Kick stream and print one line per new section, finished summary, change in chat mood or status (`--json`: one object per line). `--match <re>` prints only matching events (transcript lines included) and status changes; `--until <re>` stops at the first match. `--lines` adds every transcript line; `--keep` starts a new session when one ends. Starting a session needs an API key; without one, `listen` follows a running session. Chat messages are never printed.

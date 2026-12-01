@@ -24,17 +24,22 @@ Quote links that contain `?` or `&` (zsh and bash treat them specially).
 | `llms-ink check <file\|->` | Checks a local llms.txt (a file, or `-` for stdin) before you publish it. Its links are checked with `--links` |
 | `llms-ink parse <file\|-\|link>` | Prints an llms.txt's title, summary, and each section with its links. Exits `1` when there's no llms.txt or no `# ` title |
 | `llms-ink report <link>` | What AI crawlers and agents see on a page: robots.txt per AI bot, firewall blocks, text without JavaScript, Markdown, retrieval basics, agent files; each problem with its fix. Exits `1` on any `fail` |
+| `llms-ink aeo <link>` | Page-level technical readiness: passed/assessed checks, unassessed count, and up to three priority fixes. Unknown checks do not count as failures. This does not measure rankings or citations. |
 | `llms-ink generate <kind> <link>` | Drafts for you to review, built only from the source. `agents-md`: an AGENTS.md for a GitHub repo or docs site, each line ending with its source file and line. `jsonld`: a JSON-LD array (WebSite, Organization, Product, SoftwareApplication) of facts found on the site. `alt-text`: `alt="…"` for images without it. `answers`: a question heading and answer-first sentence per H2 section. Notes (what was found or rejected) go to stderr. Counts as a new link |
 | `llms-ink notion <link> --parent <page>` | Saves llms.txt (llms-full.txt with `--full`) as a new Notion page under the parent page and prints the page's URL. Needs a Notion connection token in `NOTION_TOKEN`. [Details](#save-to-notion-notion) |
 | `llms-ink context` | Writes version-pinned docs for your dependencies, trimmed to the APIs your code imports, to `.context/` and links them from AGENTS.md. [Details](#docs-for-your-dependencies-context) |
 | `llms-ink init` | Adds a GitHub Action or the hosted MCP config. `--dry-run` shows the files without writing; `--force` replaces a conflicting file. [Details](#initialize-a-repository-init) |
+| `llms-ink credits` | The account's credit balance and latest rows (needs `LLMS_INK_KEY`; `--json` for the answer) |
+| `llms-ink buy --yes` | Buys an account with [x402](https://x402.org) (USDC on Base) and prints its API key, shown once. Without `--yes`, shows the price and signs nothing. [Details](#credit-and-accounts-with-x402-credits-buy-top-up) |
+| `llms-ink top-up <dollars> --yes` | Adds credit to the account of `LLMS_INK_KEY` with x402. Without `--yes`, shows the price and signs nothing |
+| `llms-ink wake --watch <source> --phrases <a,b>` | Arms a hosted alert and streams matching events to your terminal. Set `LLMS_INK_KEY`. Use `--once --json` for one event or `--claude "Check repo impact"` to wake local Claude Code on a match. |
 
 ## Options
 
 | Option | |
 |---|---|
 | `--full` | llms-full.txt instead of llms.txt |
-| `--fresh` | Rebuild instead of using the 24-hour cache (counts as a new link); also for `generate` |
+| `--fresh` | Rebuild instead of using the 24-hour cache (counts as a new link); also for `generate` and `aeo` (`aeo --fresh` needs an API key) |
 | `--generated` | Always generate, never return the site's own llms.txt. Use it when your site's llms.txt comes from llms.ink |
 | `--crawl <n>` | A channel or profile (YouTube, GitHub, Instagram, TikTok, X): how many of its newest items to open and describe, 0–10 (default 4 or 5 by site). Another depth is cached apart and counts as more new links when built |
 | `-o, --output <path>` | A file, a folder (created when it ends in `/`), or `-` for stdout |
@@ -50,6 +55,7 @@ Quote links that contain `?` or `&` (zsh and bash treat them specially).
 | `--quiet` | Nothing on stderr but errors |
 | `--api <url>` | Another API base URL (also `LLMS_INK_API`) |
 | `--key <key>` | Optional API key for higher limits (also `LLMS_INK_KEY`), sent as `Authorization: Bearer` |
+| `--yes` | `buy`, `top-up`: pay. Without it they show what would be paid and sign nothing |
 
 ## Examples
 
@@ -63,6 +69,7 @@ llms-ink example.com --generated -o public/llms.txt   # refresh your own, e.g. a
 llms-ink check example.com || echo 'fix your llms.txt'
 llms-ink check public/llms.txt --base https://example.com/llms.txt --links   # in CI, before deploying
 llms-ink report example.com/pricing --json | jq -r 'first(.sections[].checks[] | select(.fix.patch.file? == "/robots.txt") | .fix.patch.content)' > robots.txt.new
+llms-ink aeo example.com/pricing --json | jq '.repairs'   # full v1 score from GET /api/v0/aeo
 llms-ink generate agents-md github.com/you/repo -o AGENTS.md   # then review: every line ends with <!-- file:line -->
 llms-ink generate jsonld example.com > jsonld.json
 llms-ink init --url example.com --dry-run   # review the GitHub workflow first
@@ -72,6 +79,10 @@ llms-ink notion docs.stripe.com/payments --full --parent https://www.notion.so/R
 cat llms.txt | llms-ink parse - --json | jq '.sections[].links[].url'
 ```
 
+For outage alerts, set an account key from [Account](https://llms.ink/account/) and run `llms-ink wake --watch llms.ink/live/outages --phrases major,critical --claude "Check repo impact"`. Claude Code must be installed and signed in. Preview the invocation with `--dry-run`. Exiting the CLI disconnects the local consumer; manage or stop the hosted alert at [Live alerts](https://llms.ink/listeners/).
+
+For a topic subscription, run `llms-ink wake --topic outages/all --subscription "$SUB_ID" --exec ./on-alert`. For a private room, join with an inbox wake rule and run `llms-ink wake --channel "$CHANNEL_ID" --claude "Review the incident"` with the **same member key**. These modes poll without invoking a model while idle. Each wake is one batch; acknowledgement follows successful local processing. Deduplicate your handler by batch `id` because a crash can happen before acknowledgement. `--dry-run` leaves the batch pending.
+
 `check` and `parse` send a file's text when the argument is `-` or an existing file; anything else is a link. A missing
 path (`./…`, `/…`, `~/…`, or a folder path ending in `.txt`/`.md` such as `public/llms.txt`) exits `2` with
 `No such file`; `example.com/llms.txt` is a link. Checking text doesn't count toward the daily links.
@@ -79,6 +90,7 @@ path (`./…`, `/…`, `~/…`, or a folder path ending in `.txt`/`.md` such as 
 Progress and a one-line summary (kind · source · tokens · links) go to stderr; stdout gets only the file, so it pipes
 cleanly. `check`, `parse` and `report` print their report on stdout. Exit codes: `0` done, `1` failed (the reason is printed),
 `check` found errors or broken links, `parse` found nothing to parse, or `report` found a `fail`, `2` wrong usage.
+`aeo` writes the summary (or the API score unchanged with `--json`) to stdout and exits `0` even if no checks were assessable; request failures exit `1`.
 
 ## Initialize a repository (`init`)
 
@@ -96,6 +108,33 @@ that differs is left alone unless `--force` is passed.
 After writing, `init` sends llms.ink one anonymous count of the surfaces it wrote (`github`, `mcp`), with no site,
 repository or path. `--dry-run` sends nothing; set `DO_NOT_TRACK=1` to skip it. The MCP URL it writes ends in
 `?source=init` so calls from it are counted as coming from an install.
+
+## Credit and accounts with x402 (`credits`, `buy`, `top-up`)
+
+```sh
+llms-ink buy                                  # what an account costs and where it pays; nothing is signed
+X402_WALLET_KEY=0x… llms-ink buy --yes        # pay; prints the account, its API key (shown once) and the credit
+LLMS_INK_KEY=lk_… X402_WALLET_KEY=0x… llms-ink top-up 5 --yes   # add $5.00 of credit
+LLMS_INK_KEY=lk_… llms-ink credits            # balance and latest rows
+```
+
+An account costs $5.00, all of it credit; a top-up is $1.00 to $500.00. Credit pays for new links past the account's
+free daily allowance. Paying signs an EIP-3009 USDC transfer authorization for exactly what the 402 asks, with the
+private key in `X402_WALLET_KEY`; the key is never printed or sent, only the signature. A refused payment prints the
+facilitator's reason (for example `insufficient_funds`) and nothing is taken. [How x402 works here](https://llms.ink/docs/#x402).
+
+The same flows as functions:
+
+```js
+import { buyAccount, getCredits, topUp } from '@lukax/llms-ink';
+
+const { quote } = await buyAccount({ dryRun: true });                  // the 402's accepts[0]; nothing signed
+const { paid } = await buyAccount({ walletKey: process.env.X402_WALLET_KEY });   // paid.key: the new API key
+await topUp({ key: paid.key, cents: 500, walletKey: process.env.X402_WALLET_KEY });
+const { balance, entries } = await getCredits({ key: paid.key });     // US cents
+```
+
+Each takes `api` (default `https://llms.ink`) and `fetch`. Signing uses [viem](https://viem.sh).
 
 ## Save to Notion (`notion`)
 
@@ -180,8 +219,8 @@ The manifest is **unsigned**: someone who can edit it can forge a result. Trust 
 
 ## Limits
 
-Public links only. 60 new links a day per person; cached links (24 h) don't count. An account's API key raises that
-to 300 a day, and Pro to 1,000: [llms.ink/pricing](https://llms.ink/pricing/). More at [llms.ink/docs](https://llms.ink/docs/),
+Public links only. 10 new links a day per person; cached links (24 h) don't count. An account's API key raises that
+to 30 a day, and Pro to 1,000: [llms.ink/pricing](https://llms.ink/pricing/). More at [llms.ink/docs](https://llms.ink/docs/),
 including the MCP server.
 
 ## Hosted inspection (experimental, 0.6.0)

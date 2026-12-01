@@ -101,3 +101,19 @@ test('listener: an offline status after watching is the end, not a failure', () 
   w.take(LIVE_EVENTS('2026-11-24T12:00:00.000Z')[0]);
   assert.deepEqual(w.take({ type: 'status', status: 'offline', detail: 'The stream is offline.' }).stop, { code: 0, ended: true });
 });
+
+test('reconnecting catches a missed match once; a new session does not inherit transcript offsets', () => {
+  const watch = listener({ pattern: /Friday/i, until: true });
+  const start = LIVE_EVENTS('2026-11-24T12:00:00.000Z')[0];
+  watch.take(start);
+  const line = { start: 7, end: 14, text: 'The release date is Friday.' };
+  const reconnect = { ...start, transcript: { ...start.transcript, segments: [...start.transcript.segments, line] } };
+  const caught = watch.take(reconnect).out;
+  assert.equal(watch.met(caught), true);
+  assert.deepEqual(caught.map(e => e.text), [line.text]);
+  assert.deepEqual(watch.take(reconnect).out, []);
+  watch.take({ type: 'status', status: 'ended' });
+  watch.take(LIVE_EVENTS('2026-11-24T14:00:00.000Z')[0]);
+  const next = watch.take({ type: 'segments', segments: [line] }).out;
+  assert.deepEqual(next.map(e => [e.text, e.at]), [[line.text, '2026-11-24T14:00:07.000Z']]);
+});

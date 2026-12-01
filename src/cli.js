@@ -7,7 +7,10 @@ import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
 import { listener, streamLines, textLine } from './listen.js';
 
-export const VERSION = '0.12.0';
+/** Credit and accounts paid with x402, for programmatic use (credits.js loads viem only when it signs). */
+export { buyAccount, getCredits, PaymentError, signPayment, topUp } from './credits.js';
+
+export const VERSION = '0.13.0';
 export const DEFAULT_API = 'https://llms.ink';
 /** Names the CLI to the API, so its requests count as the `cli` source (worker/events.ts). */
 export const USER_AGENT = `llms-ink-cli/${VERSION}`;
@@ -22,25 +25,30 @@ Usage
   llms-ink check <site|file|->           check an llms.txt (a site's, a local file or stdin): format and links
   llms-ink parse <file|-|link>           print an llms.txt's title, summary, sections and links
   llms-ink report <link>                 what AI crawlers and agents see on a page, with fixes; exits 1 on any fail
+  llms-ink aeo <link>                    page readiness: passed/assessed, unassessed checks and top fixes
   llms-ink generate <kind> <link>        draft AGENTS.md (agents-md), JSON-LD (jsonld), alt text (alt-text) or answer-first headings (answers)
   llms-ink listen <live link>            follow a live stream: one line per section, summary, chat mood or match
+  llms-ink wake [options]                stream hosted alerts and wake Claude Code or any local command (wake --help)
   llms-ink notion <link> --parent <page> save llms.txt (llms-full.txt with --full) as a Notion page; prints its URL
   llms-ink inspect --file <path>        hosted text inspection; enabled key required (inspect --help)
   llms-ink context [--manifest <f>]...   write version-pinned docs for your dependencies to .context/ (context --help)
   llms-ink context inspect --help      preview/upload a pack and record inspection scope
   llms-ink context verify --help       verify pack bytes and receipt revisions offline
   llms-ink init [options]              add a GitHub Action or MCP config (init --help)
+  llms-ink credits [--json]            the account's credit balance and latest rows (needs LLMS_INK_KEY)
+  llms-ink buy [--yes]                 buy an account with x402 (USDC on Base, X402_WALLET_KEY); prints its API key
+  llms-ink top-up <dollars> [--yes]    add credit to LLMS_INK_KEY's account with x402; --yes pays (credits --help)
 
 Options
       --full          llms-full.txt instead of llms.txt
-      --fresh         rebuild instead of using the 24 h cache (counts as a new link); also for generate
+      --fresh         rebuild instead of using the 24 h cache; also for generate and aeo (aeo requires a key)
       --generated     always generate; never the site's own llms.txt (for a site whose llms.txt comes from llms.ink)
       --crawl <n>     channel or profile: how many of its newest items to open and describe [site's default]
   -o, --output <p>    file or folder to save to; - for stdout
   -t, --time <t>      frame: when, as 90, 1:30 or 1:02:03                [0]
   -w, --width <px>    frame: maximum width, 160–1920                    [1280]
       --audio         media: the audio only (M4A)
-      --json          llms, check, parse, report, generate: the whole answer as JSON (parse: the parsed file);
+      --json          llms, check, parse, report, aeo, generate: the whole answer as JSON (parse: the parsed file);
                       listen: one JSON object per line
       --match <re>    listen: only events whose text matches (case-insensitive), plus status changes
       --until <re>    listen: stop after the first match (exit 0); exit 1 if the stream ends first
@@ -74,8 +82,8 @@ Examples
   llms-ink listen twitch.tv/somechannel --match 'release|launch' --json   wake an agent on what matters
   llms-ink init --url example.com        add a GitHub Action that keeps llms.txt current (--dry-run to review)
 
-Public links only. 60 new links a day per person; cached links are free.
-A free API key raises that to 1000 a day: ask at https://llms.ink/about/#limits`;
+Public links only. 10 new links a day per person; cached links are free.
+An account's API key raises that to 30 a day, and Pro to 1,000: https://llms.ink/pricing/`;
 
 /** A message for people: printed without a stack trace. */
 export class CliError extends Error {
@@ -438,7 +446,7 @@ async function cmdReport(api, url, values, ctx) {
     ctx.out(JSON.stringify(r, null, 2));
   } else {
     const { fail, warn, pass, info } = r.summary;
-    const lines = [`${r.url}: ${fail} fail, ${warn} warn, ${pass} pass, ${info} info`, `Share: ${api.base}/report/?${new URLSearchParams({ url: r.url })}`];
+    const lines = [`${r.url}: ${fail} fail, ${warn} warn, ${pass} pass, ${info} info`, `Share: ${api.base}/aeo-audit/?${new URLSearchParams({ url: r.url })}`];
     for (const s of r.sections) {
       lines.push('', s.title);
       for (const c of [...s.checks].sort((a, b) => ORDER[a.status] - ORDER[b.status])) {
@@ -449,6 +457,34 @@ async function cmdReport(api, url, values, ctx) {
     ctx.out(lines.join('\n'));
   }
   return r.summary.fail > 0 ? 1 : 0;
+}
+
+async function cmdAeo(api, url, values, ctx) {
+  const params = new URLSearchParams({ url });
+  if (values.fresh) params.set('fresh', 'true');
+  const stop = ticking(ctx.progress, `Checking page readiness for ${url}`);
+  let score;
+  try {
+    const res = await api.call(`/api/v0/aeo?${params}`);
+    score = await res.json().catch(() => null);
+  } finally {
+    stop();
+  }
+  if (score?.version !== 1 || !Number.isInteger(score.numerator) || !Number.isInteger(score.denominator) ||
+      !Number.isInteger(score.excludedCount) || !Array.isArray(score.checks) || !Array.isArray(score.repairs))
+    throw new CliError('Unexpected answer from /api/v0/aeo.');
+  ctx.progress.done('');
+  if (values.json) {
+    ctx.out(JSON.stringify(score, null, 2));
+    return 0;
+  }
+  const result = score.denominator ? `${score.numerator}/${score.denominator} assessed checks passed` : 'No checks could be assessed';
+  const lines = [`${score.finalUrl}: ${result}; ${score.excludedCount} unassessed.`, score.scope, `Share: ${api.base}/aeo-audit/?${new URLSearchParams({ url: score.requestedUrl ?? score.finalUrl })}`];
+  if (score.repairs.length) {
+    lines.push('Top fixes:');
+    for (const repair of score.repairs.slice(0, 3)) lines.push(`  ${repair.label}: ${repair.fix}`);
+  }
+  ctx.out(lines.join('\n'));
 }
 
 const KINDS = ['agents-md', 'jsonld', 'alt-text', 'answers'];
@@ -525,6 +561,10 @@ export async function main(io = {}) {
   const stderr = io.stderr ?? process.stderr;
   const out = (text) => stdout.write(`${text}\n`);
   try {
+    if (argv[0] === 'wake') {
+      const { cmdWake } = await import('./wake.js');
+      return await cmdWake(argv.slice(1), { cwd: io.cwd ?? process.cwd(), env, stdout, stderr, fetch: io.fetch ?? fetch, spawn: io.spawn, sleep: io.sleep, signal: io.signal, userAgent: USER_AGENT });
+    }
     if (argv[0] === 'init') {
       const { cmdInit } = await import('./init.js');
       return await cmdInit(argv.slice(1), { cwd: io.cwd ?? process.cwd(), env, stdout, stderr, fetch: io.fetch ?? fetch });
@@ -532,6 +572,10 @@ export async function main(io = {}) {
     if (argv[0] === 'inspect') {
       const { cmdInspect } = await import('./inspect.js');
       return await cmdInspect(argv.slice(1), { env, stdout, stderr, cwd: io.cwd ?? process.cwd(), fetch: io.fetch ?? fetch, signal: io.signal });
+    }
+    if (argv[0] === 'credits' || argv[0] === 'buy' || argv[0] === 'top-up') {
+      const { cmdCredits } = await import('./credits.js');
+      return await cmdCredits(argv[0], argv.slice(1), { env, stdout, stderr, fetch: io.fetch ?? fetch, userAgent: USER_AGENT });
     }
     if (argv[0] === 'context') {
       if (['inspect', 'verify'].includes(argv[1])) {
@@ -565,18 +609,18 @@ export async function main(io = {}) {
       return values.help ? 0 : 2;
     }
     let kind;
-    const commands = { frame: cmdFrame, media: cmdMedia, check: cmdCheck, parse: cmdParse, report: cmdReport, llms: cmdLlms, notion: cmdNotion, listen: cmdListen, generate: (a, link, v, c) => cmdGenerate(a, kind, link, v, c) };
+    const commands = { frame: cmdFrame, media: cmdMedia, check: cmdCheck, parse: cmdParse, report: cmdReport, aeo: cmdAeo, llms: cmdLlms, notion: cmdNotion, listen: cmdListen, generate: (a, link, v, c) => cmdGenerate(a, kind, link, v, c) };
     let [command, url, ...rest] = positionals;
     if (!Object.hasOwn(commands, command)) [command, url, rest] = ['llms', positionals[0], positionals.slice(1)];
     if (command === 'generate') [kind, url, ...rest] = [url, ...rest];
     const what = { listen: 'a live link: llms-ink listen <twitch, kick or youtube live link>', check: 'a site, a file or -: llms-ink check <site|file|->', parse: 'a file, - or a link: llms-ink parse <file|-|link>', generate: `a kind and a link: llms-ink generate <${KINDS.join('|')}> <link>`, notion: 'a link: llms-ink notion <link> --parent <page-id-or-url>' }[command];
     if (!url) throw new CliError(what ? `Give ${what}` : `Give a link: llms-ink ${command === 'llms' ? '' : `${command} `}<link>`, 2);
     if (rest.length) throw new CliError(`One link at a time (got “${rest[0]}” too).`, 2);
-    const reads = command === 'check' || command === 'parse' || command === 'report';
-    if (command !== 'llms' && command !== 'notion' && (values.full || (values.fresh && command !== 'generate') || values.generated || values.crawl !== undefined)) throw new CliError(`--full, --fresh, --generated and --crawl are for llms.txt, not ${command}.`, 2);
+    const reads = command === 'check' || command === 'parse' || command === 'report' || command === 'aeo';
+    if (command !== 'llms' && command !== 'notion' && (values.full || (values.fresh && command !== 'generate' && command !== 'aeo') || values.generated || values.crawl !== undefined)) throw new CliError(`--full, --fresh, --generated and --crawl are for llms.txt, not ${command}.`, 2);
     // The API checks the upper bound (the deepest a site allows).
     if (values.crawl !== undefined && !/^\d+$/.test(values.crawl)) throw new CliError('--crawl: a whole number of items, like 10.', 2);
-    if (command !== 'llms' && command !== 'generate' && command !== 'listen' && !reads && values.json) throw new CliError(`--json is for llms.txt, check, parse, report, generate and listen, not ${command}.`, 2);
+    if (command !== 'llms' && command !== 'generate' && command !== 'listen' && !reads && values.json) throw new CliError(`--json is for llms.txt, check, parse, report, aeo, generate and listen, not ${command}.`, 2);
     if (command !== 'listen' && (values.match !== undefined || values.until !== undefined || values.lines || values.keep)) throw new CliError('--match, --until, --lines and --keep are for listen.', 2);
     if (command === 'listen' && values.output !== undefined) throw new CliError('listen prints as it goes; redirect it to save it.', 2);
     if (reads && values.output !== undefined) throw new CliError(`${command} prints its report; redirect it to save it.`, 2);

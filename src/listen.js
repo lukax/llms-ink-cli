@@ -71,12 +71,20 @@ export function listener({ pattern = null, until = false, lines = false, signedI
     if (!e || typeof e !== 'object') return { out: [], stop: null };
     if (e.type === 'state') {
       const t = e.transcript;
-      if (t?.startedAt) startedAt = Date.parse(t.startedAt);
-      // What came before connecting is context, not news: mark it seen.
-      for (const s of t?.segments ?? []) lastEnd = Math.max(lastEnd, s.end);
-      for (const key of Object.keys(t?.sections ?? {})) sections.add(key);
+      const session = t?.startedAt ? Date.parse(t.startedAt) : null;
+      const resumed = Number.isFinite(session) && session === startedAt;
+      if (t && !resumed) {
+        // First snapshot of a session is context. Offsets start at zero again after --keep.
+        startedAt = Number.isFinite(session) ? session : null;
+        lastEnd = -1;
+        sections.clear();
+        for (const s of t.segments ?? []) lastEnd = Math.max(lastEnd, s.end);
+        for (const key of Object.keys(t.sections ?? {})) sections.add(key);
+      }
       const info = t ? { title: t.title, uploader: t.uploader, url: t.url, ...(t.now && { now: t.now }) } : {};
       const result = changeStatus(e.status, e.detail || e.error?.detail, info);
+      // After a disconnect the snapshot can contain the only copy of a matching line.
+      if (resumed) result.out.push(...segmentsOut(t.segments), ...sectionsOut(t.sections));
       return result;
     }
     if (e.type === 'status') return changeStatus(e.status, e.detail || e.error?.detail);

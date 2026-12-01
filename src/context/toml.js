@@ -1,4 +1,4 @@
-// Minimal TOML reader for manifests (pyproject.toml, Cargo.toml); same reader as integrations/shared/ink.mjs.
+// Generated from llms.ink integrations/shared/ink.mjs (parseToml). Run scripts/sync-cli-toml.mjs; do not edit.
 /** Minimal TOML reader for dependency tables: tables, dotted/quoted keys, strings, arrays, inline tables. */
 export function parseToml(text) {
   const root = {}; let table = root;
