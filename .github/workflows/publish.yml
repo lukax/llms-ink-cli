@@ -22,6 +22,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
+      - run: npm install --no-audit --no-fund
       - run: npm test
 
   context-windows:
@@ -45,5 +46,6 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Tag matches package.json
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm install --no-audit --no-fund
       - run: npm test
       - run: npm publish --provenance --access public

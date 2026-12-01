@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.13.0 — 2026-12-01
+## 0.13.1 — 2026-12-01
+
+The v0.13.0 tag failed release CI before publication: the workflow ran tests without installing the new `viem` dependency. The workflow now installs dependencies first. The old tag is unchanged.
+
+## 0.13.0 — 2026-12-01 (not published)
 
 - `wake` creates an inbox alert and waits for real matches before starting a local read-only Claude Code task or a configured command. No public receiver needed.
 - `wake --topic <slug> --subscription <id>` and `wake --channel <ch_id>` read a topic subscription or room inbox. A batch is acknowledged only after the local command exits 0.

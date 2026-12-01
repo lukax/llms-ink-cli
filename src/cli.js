@@ -10,7 +10,7 @@ import { listener, streamLines, textLine } from './listen.js';
 /** Credit and accounts paid with x402, for programmatic use (credits.js loads viem only when it signs). */
 export { buyAccount, getCredits, PaymentError, signPayment, topUp } from './credits.js';
 
-export const VERSION = '0.13.0';
+export const VERSION = '0.13.1';
 export const DEFAULT_API = 'https://llms.ink';
 /** Names the CLI to the API, so its requests count as the `cli` source (worker/events.ts). */
 export const USER_AGENT = `llms-ink-cli/${VERSION}`;
