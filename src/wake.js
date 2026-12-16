@@ -14,6 +14,7 @@ const HELP = `llms-ink wake — wake a local agent (Claude Code, Codex, or any s
 Usage
   llms-ink wake [options]
   llms-ink wake --watch <source> --phrases <a,b> [options]
+  llms-ink wake --listener <uuid> --workflow <uuid> [--once] [--json]
   llms-ink wake --topic <slug> --subscription <uuid> [options]
   llms-ink wake --channel <ch_uuid> [options]
 
@@ -27,11 +28,20 @@ Stream options
       --channel <id>      consume a joined channel's inbox using the member's key
 
 Quick arm + wake (creates a local-agent inbox alert automatically)
-      --watch <source>    Twitch/Kick/YouTube live URL, @handle, or llms.ink/live/outages
+      --watch <source>    live URL, @handle, llms.ink/live/outages, llms.ink/radar or llms.ink/trending/
       --phrases <a,b>     comma-separated keywords (e.g. major,critical,resolved)
       --condition <text>  Pro AI semantic trigger instead of literal phrases
       --question <text>   label for the alert [defaults to source + trigger]
-      --minutes <n>       stop after n minutes [streams: 60; outages/X: Free 24h, Pro always-on]
+      --frequency <rate>  instant, weekly (Radar/outages/trends), or daily (trends); digests need phrases
+      --minutes <n>       stop after n minutes [streams: 60; Free Radar/outages: 7d; Free X/trends: 24h]
+                          paid feeds run until stopped; digests also send pending matches at expiry
+
+Code Mode (listener matches only, at https://llms.ink)
+      --workflow <uuid>   run a saved workflow you reviewed and approved on the web
+                          with the match as event data (24 KiB max); any event limits
+                          execution to offline/cached Radar changes/history, outages, model
+                          retirements and trends; 10 Free / 100 Pro sandbox runs a day
+                          --json, --claude and --exec include the untrusted result
 
 Wake target (optional — omit to just print matches)
       --claude <task>     spawn \`claude -p\` with the event wrapped as untrusted data
@@ -39,7 +49,7 @@ Wake target (optional — omit to just print matches)
       --resume <id>       resume an existing Claude Code session ID
       --exec <bin>        spawn any local binary directly (no shell); event JSON goes on stdin
       --arg <value>       argument passed to --exec (repeatable; or pass flags after \`--\`)
-      --dry-run           print the exact wake command instead of running it
+      --dry-run           preview the workflow and wake command without running either
 
 General
       --api <url>         API base URL (or LLMS_INK_API) [${DEFAULT_API}]
@@ -51,6 +61,7 @@ Examples
   llms-ink wake --watch llms.ink/live/outages --phrases major,critical --claude "Check if our stack is affected"
   llms-ink wake --watch @openai --phrases pricing,API --once --json
   llms-ink wake --listener <uuid> --exec ./scripts/on-alert.sh
+  llms-ink wake --listener <uuid> --workflow <approved-uuid> --once --json
 
 Create a free API key at https://llms.ink/account/ (or \`llms-ink buy\` with x402).`;
 
@@ -64,8 +75,10 @@ export function buildClaudePrompt(task, event) {
     sourceUrl: event.sourceUrl,
     question: event.question,
     ...(event.hit ? { hit: event.hit } : {}),
+    ...(event.digest ? { digest: event.digest } : {}),
     ...(event.detail ? { detail: event.detail } : {}),
     ...(event.receiptUrl ? { receiptUrl: event.receiptUrl } : {}),
+    ...(event.workflow ? { workflow: event.workflow } : {}),
   };
   return [
     'An llms.ink live alert fired.',
@@ -83,7 +96,8 @@ export function formatWakeLine(event) {
   if (event.type === 'topic.batch') return `${time}  ${event.source} · seq ${event.fromSeq}–${event.toSeq} · ${event.events.length} event(s)`;
   if (event.hit) {
     const quote = String(event.hit.quote ?? '').replace(/\s+/g, ' ').trim().slice(0, 220);
-    return `${time}  match   ${event.question} · “${quote}” (${event.hit.postUrl ?? event.sourceUrl})`;
+    const label = event.digest ? `${event.digest.frequency ?? 'daily'} digest (${event.digest.count})` : 'match  ';
+    return `${time}  ${label} ${event.question} · “${quote}” (${event.hit.postUrl ?? event.sourceUrl})`;
   }
   return `${time}  ${event.type.replace('listener.', '').padEnd(7)} ${event.question}${event.detail ? ` · ${event.detail}` : ''}`;
 }
@@ -128,19 +142,36 @@ async function apiJson(fetchFn, url, { method = 'GET', key, userAgent, body, sig
   };
   const res = await fetchFn(url, {
     method,
+    redirect: 'error',
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     signal,
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    const detail = data?.detail || data?.title || `HTTP ${res.status}`;
+    const detail = data?.detail || data?.title || data?.error?.message || `HTTP ${res.status}`;
     const err = new Error(detail);
     err.status = res.status;
     err.code = data?.code;
     throw err;
   }
   return data;
+}
+
+async function executeWorkflow(fetchFn, id, event, options) {
+  const response = await apiJson(fetchFn, `${DEFAULT_API}/mcp/code`, {
+    ...options,
+    method: 'POST',
+    body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'execute', arguments: { workflow: id, event } } },
+  });
+  if (response?.error) throw Error(response.error.message || 'Workflow request failed.');
+  const tool = response?.result;
+  const data = tool?.structuredContent;
+  if (tool?.isError) throw Error(tool.content?.[0]?.text || data?.code || 'Workflow execution failed.');
+  if (response?.jsonrpc !== '2.0' || response.id !== 1 || !data || !Object.hasOwn(data, 'result')) {
+    throw Error('Invalid workflow response.');
+  }
+  return { id, untrusted: true, result: data.result, operations: data.operations };
 }
 
 export async function cmdWake(argv, io = {}) {
@@ -165,6 +196,7 @@ export async function cmdWake(argv, io = {}) {
       allowPositionals: true,
       options: {
         listener: { type: 'string' },
+        workflow: { type: 'string' },
         topic: { type: 'string' }, subscription: { type: 'string' }, channel: { type: 'string' },
         since: { type: 'string' },
         once: { type: 'boolean' },
@@ -174,6 +206,7 @@ export async function cmdWake(argv, io = {}) {
         condition: { type: 'string' },
         question: { type: 'string' },
         minutes: { type: 'string' },
+        frequency: { type: 'string' },
         claude: { type: 'string' },
         tools: { type: 'string' },
         resume: { type: 'string' },
@@ -218,11 +251,28 @@ export async function cmdWake(argv, io = {}) {
   const base = (v.api ?? env.LLMS_INK_API ?? DEFAULT_API).replace(/\/+$/, '');
   const signal = io.signal;
   let listenerId = v.listener?.trim().toLowerCase();
+  let stopAfterMatch = false;
   const broker = v.topic !== undefined || v.channel !== undefined || v.subscription !== undefined;
+  const workflow = v.workflow?.trim().toLowerCase();
+  if (workflow !== undefined) {
+    if (!UUID_RE.test(workflow) || broker) {
+      stderr.write('llms-ink wake: --workflow requires a web-approved workflow UUID and a listener stream, not a topic or channel.\n');
+      return 2;
+    }
+    if (base !== DEFAULT_API) {
+      stderr.write(`llms-ink wake: --workflow requires ${DEFAULT_API}. Remove --api or LLMS_INK_API.\n`);
+      return 2;
+    }
+  }
   if (broker && (v.watch || v.listener || v.since !== undefined || (v.channel !== undefined
     ? v.topic !== undefined || v.subscription !== undefined || !v.channel.startsWith('ch_') || !UUID_RE.test(v.channel.slice(3))
     : !v.topic || v.topic.split('/').some(part => !part || part === '.' || part === '..') || !UUID_RE.test(v.subscription ?? '')))) {
     stderr.write('llms-ink wake: use --topic <slug> --subscription <uuid> or --channel <ch_uuid>, without listener options. The broker stores your acknowledged cursor.\n');
+    return 2;
+  }
+
+  if (v.frequency !== undefined && (!v.watch || !['instant', 'daily', 'weekly'].includes(v.frequency))) {
+    stderr.write('llms-ink wake: --frequency requires --watch and one of instant, daily or weekly.\n');
     return 2;
   }
 
@@ -236,10 +286,19 @@ export async function cmdWake(argv, io = {}) {
       stderr.write('llms-ink wake: --watch requires --phrases <a,b> or --condition <text>.\n');
       return 2;
     }
-    const isOutagesOrX = /(?:^|\/)live\/outages\b|^outages(?::|$)|^@|x\.com\/|twitter\.com\//i.test(v.watch.trim());
-    const minutes = v.minutes !== undefined ? Number(v.minutes) : (isOutagesOrX ? undefined : 60);
-    if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)) {
-      stderr.write('llms-ink wake: --minutes must be an integer from 1 to 1440.\n');
+    const source = v.watch.trim();
+    const shared = /^(?:(?:https?:\/\/)?(?:www\.)?llms\.ink)?\/(?:live\/outages|radar)(?:[/?#]|$)|^(?:radar|outages)(?::|$)/i.test(source);
+    const trends = /^(?:(?:https?:\/\/)?(?:www\.)?llms\.ink)?\/trending(?:[/?#]|$)|^(?:https?:\/\/)?(?:(?:www|m)\.)?youtube\.com\/(?:@[^/?#]+|channel\/UC[\w-]{22})(?:\/(?:shorts|videos))?\/?(?:[?#]|$)/i.test(source);
+    const feed = shared || trends || /^@?\w{1,15}$|(?:x|twitter)\.com\//i.test(source);
+    const digest = v.frequency === 'weekly' || v.frequency === 'daily';
+    if (digest && (condition || !(trends || (shared && v.frequency === 'weekly')))) {
+      stderr.write('llms-ink wake: weekly digests require Radar, outages or trends keywords; daily digests require trends keywords.\n');
+      return 2;
+    }
+    const max = shared ? 10080 : 1440;
+    const minutes = v.minutes !== undefined ? Number(v.minutes) : feed ? undefined : 60;
+    if (minutes !== undefined && (!Number.isInteger(minutes) || minutes < 1 || minutes > max)) {
+      stderr.write(`llms-ink wake: --minutes must be an integer from 1 to ${max}.\n`);
       return 2;
     }
     try {
@@ -257,16 +316,19 @@ export async function cmdWake(argv, io = {}) {
         userAgent,
         body: {
           requestId: randomUUID(),
-          url: v.watch.trim(),
+          url: source,
           question,
           ...(condition ? { mode: 'semantic', condition } : { phrases }),
-          repeat: !v.once,
+          repeat: digest || !v.once,
+          frequency: v.frequency,
           minutes,
           destinationId: dest.destinationId,
         },
         signal,
       });
       listenerId = created.id;
+      // A paid digest repeats by design. `--once` must not leave a hosted alert using an active slot.
+      stopAfterMatch = Boolean(v.once && digest && created.endsAt === null);
       const window = created.endsAt === null ? ' · no time limit' : typeof created.endsAt === 'string' ? ` · ends ${created.endsAt}` : '';
       note(`alert armed (${listenerId})${window} · manage at ${base}/listeners/?id=${listenerId}`);
     } catch (err) {
@@ -276,22 +338,35 @@ export async function cmdWake(argv, io = {}) {
   }
 
   async function deliver(event) {
-    if (v.json || (!v.claude && !v.exec)) stdout.write(`${v.json ? JSON.stringify(event) : formatWakeLine(event)}\n`);
+    if (workflow) {
+      event.workflow = v['dry-run'] ? { id: workflow, untrusted: true, dryRun: true }
+        : await executeWorkflow(fetchFn, workflow, event, { key, userAgent, signal });
+      if (signal?.aborted) return 0;
+    }
+    if (v.json) stdout.write(`${JSON.stringify(event)}\n`);
+    else if (!v.claude && !v.exec) {
+      if (!workflow) stdout.write(`${formatWakeLine(event)}\n`);
+      else if (v['dry-run']) stdout.write(`Would POST ${DEFAULT_API}/mcp/code: execute workflow ${workflow} for event ${event.id}\n`);
+      else stdout.write(`workflow ${workflow} · ${JSON.stringify(event.workflow.result)}\n`);
+    }
     if (!v.claude && !v.exec) return 0;
     const bin = v.claude ? 'claude' : v.exec;
-    let args, input, childEnv = env;
+    const childEnv = v.exec || workflow ? { ...env } : env;
+    if (workflow) delete childEnv.LLMS_INK_KEY;
+    let args, input;
     if (v.claude) {
       const prompt = buildClaudePrompt(v.claude, event);
       const tools = v.tools?.trim() || DEFAULT_TOOLS;
-      // A batch can exceed the OS argv limit. Supply exactly one delimited prompt, not a second raw copy of the event.
-      args = ['-p', ...(!broker ? [prompt] : []), '--tools', tools, '--allowedTools', tools];
+      // Batches and workflow results can exceed the OS argv limit. Send only the delimited prompt.
+      const useStdin = broker || workflow;
+      args = ['-p', ...(useStdin ? [] : [prompt]), '--tools', tools, '--allowedTools', tools];
       if (v.resume?.trim()) args.push('--resume', v.resume.trim());
-      if (broker) input = prompt;
+      if (useStdin) input = prompt;
     } else {
       args = [...(v.arg ?? []), ...passthroughArgs];
       input = `${JSON.stringify(event)}\n`;
-      childEnv = { ...env, LLMS_INK_EVENT_ID: event.id, LLMS_INK_EVENT_TYPE: event.type,
-        LLMS_INK_LISTENER_ID: event.listenerId ?? '', LLMS_INK_SOURCE_URL: event.sourceUrl ?? '', LLMS_INK_EVENT_AT: event.at ?? '' };
+      Object.assign(childEnv, { LLMS_INK_EVENT_ID: event.id, LLMS_INK_EVENT_TYPE: event.type,
+        LLMS_INK_LISTENER_ID: event.listenerId ?? '', LLMS_INK_SOURCE_URL: event.sourceUrl ?? '', LLMS_INK_EVENT_AT: event.at ?? '' });
     }
     if (v['dry-run']) {
       stdout.write(`${JSON.stringify({ bin, args, ...(input && {stdin: input}) })}\n`);
@@ -345,6 +420,7 @@ export async function cmdWake(argv, io = {}) {
     try {
       const res = await fetchFn(streamUrl, {
         method: 'GET',
+        redirect: 'error',
         headers: {
           accept: 'application/x-ndjson',
           authorization: `Bearer ${key}`,
@@ -392,15 +468,34 @@ export async function cmdWake(argv, io = {}) {
         }
         const event = frame.event;
         if (!event?.id || seen.has(event.id)) continue;
+        if (workflow && (frame.type !== 'listener.matched' || event.type !== 'listener.matched'
+          || (listenerId && event.listenerId !== listenerId))) continue;
         seen.add(event.id);
         if (seen.size > 500) {
           const first = seen.values().next().value;
           if (first) seen.delete(first);
         }
 
-        const code = await deliver(event);
-        if (code !== 0) note(`wake target exited with code ${code}`);
-        if (v.once) return code;
+        // A failed or ambiguous execution must not enter the stream reconnect loop.
+        let code;
+        try {
+          code = await deliver(event);
+          if (code !== 0) note(`wake target exited with code ${code}`);
+        } catch (err) {
+          if (!workflow) throw err;
+          if (signal?.aborted) return 0;
+          stderr.write(`llms-ink wake: workflow ${workflow}: ${JSON.stringify(err.message)}\n`);
+          code = 1;
+        }
+        if (stopAfterMatch) {
+          try {
+            await apiJson(fetchFn, `${base}/api/v0/listeners/${listenerId}`, { method: 'DELETE', key, userAgent, signal });
+          } catch (error) {
+            stderr.write(`llms-ink wake: could not stop digest (${error.message}). Stop it at ${base}/listeners/?id=${listenerId}\n`);
+            return 1;
+          }
+        }
+        if (v.once || (workflow && code !== 0)) return code;
       }
     } catch (err) {
       if (signal?.aborted) break;

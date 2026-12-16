@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0 — 2026-12-16
+
+- `wake --listener <id> --workflow <id>` runs a Code Mode workflow you approved on the web for each match. Print the result or pass it and the event to a local command. Event workflows can use cached feeds, not arbitrary URLs.
+- `wake --watch` supports weekly digests for Radar, outages and trends, and daily digests for trends. `--json` includes the digest and workflow result when present.
+
 ## 0.13.1 — 2026-12-01
 
 The v0.13.0 tag failed release CI before publication: the workflow ran tests without installing the new `viem` dependency. The workflow now installs dependencies first. The old tag is unchanged.

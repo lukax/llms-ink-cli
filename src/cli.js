@@ -10,7 +10,7 @@ import { listener, streamLines, textLine } from './listen.js';
 /** Credit and accounts paid with x402, for programmatic use (credits.js loads viem only when it signs). */
 export { buyAccount, getCredits, PaymentError, signPayment, topUp } from './credits.js';
 
-export const VERSION = '0.13.1';
+export const VERSION = '0.14.0';
 export const DEFAULT_API = 'https://llms.ink';
 /** Names the CLI to the API, so its requests count as the `cli` source (worker/events.ts). */
 export const USER_AGENT = `llms-ink-cli/${VERSION}`;
@@ -28,7 +28,7 @@ Usage
   llms-ink aeo <link>                    page readiness: passed/assessed, unassessed checks and top fixes
   llms-ink generate <kind> <link>        draft AGENTS.md (agents-md), JSON-LD (jsonld), alt text (alt-text) or answer-first headings (answers)
   llms-ink listen <live link>            follow a live stream: one line per section, summary, chat mood or match
-  llms-ink wake [options]                stream hosted alerts and wake Claude Code or any local command (wake --help)
+  llms-ink wake [options]                run an approved workflow, Claude Code or a local command on alerts (wake --help)
   llms-ink notion <link> --parent <page> save llms.txt (llms-full.txt with --full) as a Notion page; prints its URL
   llms-ink inspect --file <path>        hosted text inspection; enabled key required (inspect --help)
   llms-ink context [--manifest <f>]...   write version-pinned docs for your dependencies to .context/ (context --help)

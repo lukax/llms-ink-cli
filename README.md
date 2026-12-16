@@ -33,6 +33,7 @@ Quote links that contain `?` or `&` (zsh and bash treat them specially).
 | `llms-ink buy --yes` | Buys an account with [x402](https://x402.org) (USDC on Base) and prints its API key, shown once. Without `--yes`, shows the price and signs nothing. [Details](#credit-and-accounts-with-x402-credits-buy-top-up) |
 | `llms-ink top-up <dollars> --yes` | Adds credit to the account of `LLMS_INK_KEY` with x402. Without `--yes`, shows the price and signs nothing |
 | `llms-ink wake --watch <source> --phrases <a,b>` | Arms a hosted alert and streams matching events to your terminal. Set `LLMS_INK_KEY`. Use `--once --json` for one event or `--claude "Check repo impact"` to wake local Claude Code on a match. |
+| `llms-ink wake --listener <uuid> --workflow <uuid>` | Runs a web-approved Code Mode workflow on each listener match. Prints its result or forwards it with the event. |
 
 ## Options
 
@@ -81,7 +82,37 @@ cat llms.txt | llms-ink parse - --json | jq '.sections[].links[].url'
 
 For outage alerts, set an account key from [Account](https://llms.ink/account/) and run `llms-ink wake --watch llms.ink/live/outages --phrases major,critical --claude "Check repo impact"`. Claude Code must be installed and signed in. Preview the invocation with `--dry-run`. Exiting the CLI disconnects the local consumer; manage or stop the hosted alert at [Live alerts](https://llms.ink/listeners/).
 
+For a weekly keyword digest, run `llms-ink wake --watch llms.ink/radar --phrases pricing,limits --frequency weekly`. Weekly digests work on Radar, outages and trends; trends also support `--frequency daily`. Digests include up to five examples and skip quiet periods. Free includes one active alert for up to 7 days on Radar and outages or 24 hours on X and trends. Pending matches arrive at expiry. Omit `--minutes` for the full Free window or an always-on paid feed.
+
 For a topic subscription, run `llms-ink wake --topic outages/all --subscription "$SUB_ID" --exec ./on-alert`. For a private room, join with an inbox wake rule and run `llms-ink wake --channel "$CHANNEL_ID" --claude "Review the incident"` with the **same member key**. These modes poll without invoking a model while idle. Each wake is one batch; acknowledgement follows successful local processing. Deduplicate your handler by batch `id` because a crash can happen before acknowledgement. `--dry-run` leaves the batch pending.
+
+To run a **Code Mode workflow** on listener matches, first request a `saveAs` review with `execute` at
+`https://llms.ink/mcp/code`. The first run has no event, so handle `undefined`. For example, pass these tool arguments:
+
+```json
+{"code":"async () => ({source: event?.sourceUrl ?? null, quote: event?.hit?.quote ?? null})","saveAs":"Alert summary"}
+```
+
+Open the returned `reviewUrl`, review the code and approve it on the web. The link alone does not save anything.
+Use the approved workflow UUID and the same account's `LLMS_INK_KEY`:
+
+```sh
+llms-ink wake --listener "$LISTENER_ID" --workflow "$WORKFLOW_ID" --once --json
+llms-ink wake --watch llms.ink/live/outages --phrases major --workflow "$WORKFLOW_ID" --exec ./on-alert
+```
+
+Each match goes to `execute` as `{workflow, event}`. The event is a JSON object (up to 24 KiB in UTF-8), never code.
+**Supplying any event, even `{}`, restricts workflows to offline or cached methods:** `ink.radar.changes`,
+`ink.radar.history`, `ink.outages.list`, `ink.models.retirements` and `ink.trends.list`.
+The daily sandbox limit is 10 runs on Free or 100 on Pro. Workflow mode accepts only `https://llms.ink`,
+refuses redirects and does not run on topic or channel batches.
+
+By default you get a compact JSON result on one line with the workflow ID. `--json` and `--exec` stdin carry
+the original event with a `workflow` field containing `id`, `result`, `operations` and `untrusted: true`.
+Treat both the event and result as data, never shell commands or instructions. `--claude` receives them in
+the same untrusted block on stdin. Workflow mode removes `LLMS_INK_KEY` from the local target's environment.
+`--dry-run` still listens (and `--watch` still arms an alert), but previews the workflow and target without
+running either. A workflow or target failure stops the command without retrying. Check what ran before replaying.
 
 `check` and `parse` send a file's text when the argument is `-` or an existing file; anything else is a link. A missing
 path (`./…`, `/…`, `~/…`, or a folder path ending in `.txt`/`.md` such as `public/llms.txt`) exits `2` with
